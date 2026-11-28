@@ -1,4 +1,4 @@
-name: 🔐 機密變數通關密碼驗證系統
+name: 🔐 機密變數通關密碼驗證系統（嚴格指令格式版）
 
 on:
   issues:
@@ -17,7 +17,7 @@ jobs:
       issues: write
       contents: write
     steps:
-      - name: 執行機密密碼驗證
+      - name: 執行嚴格格式密碼驗證與閱後即焚
         uses: actions/github-script@v7
         env:
           SECRET_PASSWORD: ${{ secrets.ACCESS_PASSWORD }}
@@ -27,34 +27,66 @@ jobs:
             const repo = context.repo.repo;
             const sender = context.payload.sender.login;
             const eventName = context.eventName;
-            const SECRET_PASSWORD = process.env.SECRET_PASSWORD;
+            const rawPassword = process.env.SECRET_PASSWORD;
 
             // 1. 儲存庫擁有者本人免密碼直接放行，機器人留言亦自動略過
             if (sender === owner || sender.endsWith('[bot]') || sender === 'github-actions') {
               return;
             }
 
-            // 安全防呆：若尚未在 Secrets 設定 ACCESS_PASSWORD 則中止執行
-            if (!SECRET_PASSWORD) {
+            if (!rawPassword) {
               console.log('尚未設定 ACCESS_PASSWORD 機密變數');
               return;
             }
 
-            // 2. 處理：開啟 Issue 或 發起 PR
+            // 組合嚴格比對字串：必須包含 "PASSWORD=您的密碼"
+            const EXPECTED_STRING = `PASSWORD=${rawPassword}`;
+
+            // 輔助函式：為通過驗證的請求貼上綠色通行標籤
+            async function addVerifiedLabel(issueNumber) {
+              try {
+                await github.rest.issues.createLabel({
+                  owner, repo, name: '✅ 已通過密碼驗證', color: '0E8A16', description: '已通過通關密碼驗證'
+                });
+              } catch (e) {}
+              await github.rest.issues.addLabels({
+                owner, repo, issue_number: issueNumber, labels: ['✅ 已通過密碼驗證']
+              });
+            }
+
+            // 2. 處理：開啟或重開 Issue / PR
             if (eventName === 'issues' || eventName === 'pull_request_target') {
               const item = eventName === 'issues' ? context.payload.issue : context.payload.pull_request;
-              const content = (item.title || '') + '\n' + (item.body || '');
+              const title = item.title || '';
+              const body = item.body || '';
               const targetNumber = context.issue.number;
+              const labels = (item.labels || []).map(l => l.name);
 
-              if (content.includes(SECRET_PASSWORD)) {
+              // 若已經有「已通過密碼驗證」標籤，直接放行不重複檢查
+              if (labels.includes('✅ 已通過密碼驗證')) {
+                return;
+              }
+
+              if (title.includes(EXPECTED_STRING) || body.includes(EXPECTED_STRING)) {
+                // 自動把內文與標題中的 PASSWORD=密碼 替換成 PASSWORD=***，防止外洩
+                const maskedTitle = title.split(EXPECTED_STRING).join('PASSWORD=***');
+                const maskedBody = body.split(EXPECTED_STRING).join('PASSWORD=***');
+
+                await github.rest.issues.update({
+                  owner, repo, issue_number: targetNumber,
+                  title: maskedTitle,
+                  body: maskedBody
+                });
+
+                await addVerifiedLabel(targetNumber);
                 await github.rest.issues.createComment({
                   owner, repo, issue_number: targetNumber,
-                  body: '密碼正確，歡迎進入！'
+                  body: '✅ 密碼正確（已自動為您遮罩隱藏密碼內容），歡迎進入！'
                 });
               } else {
                 await github.rest.issues.createComment({
                   owner, repo, issue_number: targetNumber,
-                  body: '❌ 密碼錯誤或未輸入通關密碼，系統已自動關閉此請求。'
+                  body: '❌ 密碼錯誤或格式不符，系統已自動關閉此請求。\n*(提示：請直接在此下方留言輸入 `PASSWORD=您的密碼`，系統驗證後將立即永久刪除您的密碼留言並重新開啟！)*'
                 });
                 await github.rest.issues.update({
                   owner, repo, issue_number: targetNumber, state: 'closed'
@@ -62,35 +94,57 @@ jobs:
               }
             }
 
-            // 3. 處理：在 Issue 或 PR 底下留言
+            // 3. 處理：在 Issue 或 PR 底下留言（必須包含 PASSWORD=密碼）
             if (eventName === 'issue_comment') {
-              const commentBody = context.payload.comment.body || '';
+              const comment = context.payload.comment;
+              const commentBody = comment.body || '';
               const targetNumber = context.issue.number;
+              const issueState = context.payload.issue.state;
 
-              if (commentBody.includes(SECRET_PASSWORD)) {
-                await github.rest.issues.createComment({
-                  owner, repo, issue_number: targetNumber,
-                  body: '密碼正確，歡迎進入！'
+              if (commentBody.includes(EXPECTED_STRING)) {
+                // 動作一：永久刪除該則包含 PASSWORD=密碼 的留言，不留任何痕跡
+                await github.rest.issues.deleteComment({
+                  owner, repo, comment_id: comment.id
                 });
+
+                // 動作二：貼上已驗證標籤，若原本處於 closed 狀態則轉為 open
+                await addVerifiedLabel(targetNumber);
+
+                if (issueState === 'closed') {
+                  await github.rest.issues.update({
+                    owner, repo, issue_number: targetNumber, state: 'open'
+                  });
+                  await github.rest.issues.createComment({
+                    owner, repo, issue_number: targetNumber,
+                    body: `✅ @${sender} 密碼正確！為保護安全，系統已永久銷毀您的密碼留言，並將此請求重新轉為 **Open**，歡迎進入！`
+                  });
+                } else {
+                  await github.rest.issues.createComment({
+                    owner, repo, issue_number: targetNumber,
+                    body: `✅ @${sender} 密碼正確！為保護安全，系統已永久銷毀您的密碼留言，歡迎進入！`
+                  });
+                }
               } else {
-                await github.rest.issues.createComment({
-                  owner, repo, issue_number: targetNumber,
-                  body: '❌ 密碼錯誤或未輸入通關密碼！'
-                });
+                if (issueState === 'open') {
+                  await github.rest.issues.createComment({
+                    owner, repo, issue_number: targetNumber,
+                    body: '❌ 密碼錯誤或未輸入正確格式（必須包含 `PASSWORD=密碼`）！'
+                  });
+                }
               }
             }
 
-            // 4. 處理：推送程式碼或建立新分支（絕不刪除分支，僅在 Commit 底下留言）
+            // 4. 處理：推送程式碼或建立新分支（不刪分支，僅在 Commit 底下留言）
             if (eventName === 'push') {
               const commits = context.payload.commits || [];
               if (commits.length === 0) return;
 
               const latestCommit = commits[commits.length - 1];
-              const hasPassword = commits.some(c => (c.message || '').includes(SECRET_PASSWORD));
+              const hasPassword = commits.some(c => (c.message || '').includes(EXPECTED_STRING));
 
               await github.rest.repos.createCommitComment({
                 owner, repo,
                 commit_sha: latestCommit.id,
-                body: hasPassword ? '密碼正確，歡迎進入！' : '❌ 密碼錯誤或未輸入通關密碼！（分支已保留，未做刪除）'
+                body: hasPassword ? '✅ 密碼正確，歡迎進入！' : '❌ 密碼錯誤或未輸入正確格式（必須包含 `PASSWORD=密碼`）！（分支已保留，未做刪除）'
               });
             }
