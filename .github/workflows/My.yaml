@@ -1,0 +1,174 @@
+name: 🤖 終極合體版：深度好感度變臉＋呼叫管理機器人
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened]
+  issue_comment:
+    types: [created]
+
+jobs:
+  super-auto-reply:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+      contents: write
+    steps:
+      - name: 啟動深度好感度態度系統
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const sender = context.payload.sender.login;
+            const eventName = context.eventName;
+            const targetNumber = context.issue.number;
+
+            if (sender.endsWith('[bot]') || sender === 'github-actions') {
+              return;
+            }
+
+            let rawText = '';
+            if (eventName === 'issues') {
+              rawText = (context.payload.issue.title || '') + '\n' + (context.payload.issue.body || '');
+            } else if (eventName === 'pull_request_target') {
+              rawText = (context.payload.pull_request.title || '') + '\n' + (context.payload.pull_request.body || '');
+            } else if (eventName === 'issue_comment') {
+              rawText = context.payload.comment.body || '';
+            }
+            const cleanText = rawText.trim();
+
+            // 1. 讀取好感度資料庫.json
+            let db = {};
+            let dbSha = null;
+            try {
+              const { data: dbFile } = await github.rest.repos.getContent({
+                owner, repo, path: '好感度資料庫.json'
+              });
+              db = JSON.parse(Buffer.from(dbFile.content, 'base64').toString('utf8'));
+              dbSha = dbFile.sha;
+            } catch (e) {}
+
+            if (!db[sender]) {
+              db[sender] = { score: 0, visits: 0 };
+            }
+            db[sender].visits += 1;
+            let currentScore = db[sender].score;
+
+            // 2. 優先處理：/呼叫管理
+            if (cleanText.includes('/呼叫管理')) {
+              try {
+                await github.rest.issues.createLabel({
+                  owner, repo, name: '🚨 緊急呼叫管理員', color: 'D93F0B', description: '訪客使用指令呼叫管理員'
+                });
+              } catch (e) {}
+
+              await github.rest.issues.addLabels({
+                owner, repo, issue_number: targetNumber, labels: ['🚨 緊急呼叫管理員']
+              });
+
+              await github.rest.issues.createComment({
+                owner, repo, issue_number: targetNumber,
+                body: `### 🚨 【最高緊急警報・管理員召喚系統】 🚨\n\n` +
+                      `報告最高指揮官 **@${owner}**！訪客 **@${sender}**（目前好感度：\`${currentScore}\` 分）觸發了緊急呼叫指令！\n` +
+                      `> **呼叫內容摘要**：${cleanText.replace('/呼叫管理', '').trim() || '（未填寫附加說明，請速至現場查看！）'}`
+              });
+
+              await github.rest.repos.createOrUpdateFileContents({
+                owner, repo, path: '好感度資料庫.json',
+                message: `🤖 更新 @${sender} 互動紀錄（觸發呼叫管理）`,
+                content: Buffer.from(JSON.stringify(db, null, 2)).toString('base64'),
+                ...(dbSha ? { sha: dbSha } : {})
+              });
+              return;
+            }
+
+            // 3. 計算本次行為好感度加減分
+            const taipeiHour = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Taipei' })).getHours();
+            const toxicWords = ['爛', '垃圾', '快點', '白痴', '智障', '廢物', '滾', '無聊'];
+            const politeWords = ['請問', '謝謝', '感謝', '幫忙', '辛苦', '你好', '您好', '請教'];
+
+            let scoreChange = 0;
+            let behaviorNote = '';
+
+            if (toxicWords.some(w => cleanText.includes(w)) || cleanText.length < 5) {
+              scoreChange = -15;
+              behaviorNote = cleanText.length < 5 ? '字數太少敷衍了事' : '出言不遜包含違禁詞';
+            } else if (politeWords.some(w => cleanText.includes(w))) {
+              scoreChange = 15;
+              behaviorNote = '語氣誠懇有禮貌';
+            } else if (taipeiHour >= 1 && taipeiHour < 6) {
+              scoreChange = 2;
+              behaviorNote = '深夜熬夜來訪';
+            } else {
+              scoreChange = 5;
+              behaviorNote = '正常互動發言';
+            }
+
+            currentScore += scoreChange;
+            db[sender].score = currentScore;
+
+            // 4. 根據最新好感度，決定「從頭到尾完全不同」的態度與台詞
+            let relationTitle = '';
+            let fullDialogue = '';
+
+            if (currentScore < 0) {
+              relationTitle = '💀 敵對黑名單觀察對象';
+              fullDialogue = scoreChange < 0
+                ? `又是你 @${sender}？本系統的忍耐是有限度的，再繼續這樣亂講話，就別怪我不客氣了！`
+                : `哼，@${sender}，別以為今天講幾句正常的話我就會忘記你之前的態度。有事快說，說完快走。`;
+            } else if (currentScore < 20) {
+              relationTitle = '😐 路過的陌生人';
+              fullDialogue = scoreChange < 0
+                ? `@${sender}，我們才剛認識沒多久，請注意你的發言字數與基本禮貌。`
+                : `你好 @${sender}。系統已收到你的訊息，由於我們還不太熟，我會照標準程序幫你轉達。`;
+            } else if (currentScore < 50) {
+              relationTitle = '🙂 友善的熟面孔';
+              fullDialogue = scoreChange < 0
+                ? `咦？@${sender} 你今天心情不好嗎？平常你很有禮貌的，這次就先不跟你計較囉。`
+                : `嗨嗨 @${sender}！看到熟面孔真開心～你的訊息我已經幫你排進最優先處理清單了！`;
+            } else if (currentScore < 100) {
+              relationTitle = '🔥 超級死黨';
+              fullDialogue = scoreChange < 0
+                ? `喂喂喂 @${sender}，就算我們是死黨你也不能這樣敷衍我吧哈哈！快把話補充完整啦！`
+                : `老鐵 @${sender} 你來啦！！跟你還客氣什麼，你的事就是我的事，馬上幫你搞定！`;
+            } else {
+              relationTitle = '👑 滿級 VIP 榮譽貴賓';
+              fullDialogue = `🎺 **【全體立正！皇室級最高禮遇啟動】** 🎺\n尊貴無比的 VIP **@${sender}** 大駕光臨！您的每一句話都是聖旨，系統已為您鋪好紅地毯，隨時聽候您的差遣！！`;
+
+              // 滿 100 分自動頒發金色 VIP 標籤
+              try {
+                await github.rest.issues.createLabel({
+                  owner, repo, name: '👑 滿級 VIP 貴賓', color: 'FBCA04', description: '好感度突破 100 分的尊榮訪客'
+                });
+              } catch (e) {}
+              await github.rest.issues.addLabels({
+                owner, repo, issue_number: targetNumber, labels: ['👑 滿級 VIP 貴賓']
+              });
+            }
+
+            const changeStr = scoreChange >= 0 ? `+${scoreChange}` : `${scoreChange}`;
+            const finalReply = [
+              `### ${relationTitle}`,
+              ``,
+              `> ${fullDialogue}`,
+              ``,
+              `---`,
+              `📊 **【好感度記憶面板】**`,
+              `* **行為判定**：${behaviorNote}（\`${changeStr}\` 分）`,
+              `* **累積好感度**：**\`${currentScore}\` 分**（第 \`${db[sender].visits}\` 次來訪）`,
+              `* *(提示：輸入 \`/呼叫管理\` 可立即發送緊急警報召喚管理員)*`
+            ].join('\n');
+
+            await github.rest.issues.createComment({
+              owner, repo, issue_number: targetNumber, body: finalReply
+            });
+
+            await github.rest.repos.createOrUpdateFileContents({
+              owner, repo, path: '好感度資料庫.json',
+              message: `🤖 更新 @${sender} 好感度（目前：${currentScore} 分）`,
+              content: Buffer.from(JSON.stringify(db, null, 2)).toString('base64'),
+              ...(dbSha ? { sha: dbSha } : {})
+            });
