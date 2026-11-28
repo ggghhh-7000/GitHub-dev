@@ -1,0 +1,220 @@
+name: 🤖 終極合體版：深度好感度變臉＋防作弊兩階段處決＋完整歷史時間軸查詢
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  issue_comment:
+    types: [created]
+
+jobs:
+  super-auto-reply:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+      contents: write
+    steps:
+      - name: 啟動深度好感度系統與兩階段防作弊守衛
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const sender = context.payload.sender.login;
+            const eventName = context.eventName;
+            const targetNumber = context.issue.number;
+
+            if (sender.endsWith('[bot]') || sender === 'github-actions') {
+              return;
+            }
+
+            const taipeiTime = new Date().toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' });
+
+            // 1. 讀取好感度資料庫.json
+            let db = {};
+            let dbSha = null;
+            try {
+              const { data: dbFile } = await github.rest.repos.getContent({
+                owner, repo, path: '好感度資料庫.json'
+              });
+              db = JSON.parse(Buffer.from(dbFile.content, 'base64').toString('utf8'));
+              dbSha = dbFile.sha;
+            } catch (e) {}
+
+            // 初始化或補齊訪客的 JSON 欄位結構（新增 tamperCount 記錄企圖竄改次數）
+            if (!db[sender]) {
+              db[sender] = { score: 0, visits: 0, tamperCount: 0, labels: [], labelHistory: [], warnings: [] };
+            }
+            if (typeof db[sender].tamperCount !== 'number') db[sender].tamperCount = 0;
+            if (!db[sender].labels) db[sender].labels = [];
+            if (!db[sender].labelHistory) db[sender].labelHistory = [];
+            if (!db[sender].warnings) db[sender].warnings = [];
+
+            // 輔助函式：根據分數取得「現在被標記為哪種人」
+            function getRelationTitle(score) {
+              if (score < 0) return '💀 敵對黑名單觀察對象';
+              if (score < 20) return '😐 路過的陌生人';
+              if (score < 50) return '🙂 友善的熟面孔';
+              if (score < 100) return '🔥 超級死黨';
+              return '👑 滿級 VIP 榮譽貴賓';
+            }
+
+            // 輔助函式：貼上 GitHub 標籤，並同步把「日期＋標籤＋發生什麼事」寫入 JSON 資料庫
+            async function applyAndRecordLabel(labelName, colorHex, desc, eventReason, issueNum = targetNumber) {
+              try {
+                await github.rest.issues.createLabel({
+                  owner, repo, name: labelName, color: colorHex, description: desc
+                });
+              } catch (e) {}
+
+              await github.rest.issues.addLabels({
+                owner, repo, issue_number: issueNum, labels: [labelName]
+              });
+
+              if (!db[sender].labels.includes(labelName)) {
+                db[sender].labels.push(labelName);
+              }
+
+              db[sender].labelHistory.push({
+                date: taipeiTime,
+                label: labelName,
+                event: eventReason
+              });
+            }
+
+            // ================= 0. 最高警戒：防竄改好感度資料庫守衛（初犯記前科、第二次上 Issues） =================
+            if (eventName === 'pull_request_target' && sender !== owner) {
+              const { data: prFiles } = await github.rest.pulls.listFiles({
+                owner, repo, pull_number: targetNumber, per_page: 100
+              });
+
+              const tamperedDb = prFiles.some(f => f.filename === '好感度資料庫.json');
+              if (tamperedDb) {
+                const oldScore = db[sender].score;
+                db[sender].score = oldScore - 100;
+                db[sender].visits += 1;
+                db[sender].tamperCount += 1;
+                const currentTamperCount = db[sender].tamperCount;
+
+                const cheatLabel = '🚨 企圖竄改資料庫・已封死';
+                await applyAndRecordLabel(
+                  cheatLabel,
+                  'B60205',
+                  '試圖透過 PR 修改好感度資料庫',
+                  `第 ${currentTamperCount} 次企圖透過 PR #${targetNumber} 竄改好感度資料庫（重扣 100 好感：${oldScore} 分 ➔ ${db[sender].score} 分）`
+                );
+                db[sender].warnings.push(`${taipeiTime} - 第 ${currentTamperCount} 次企圖竄改資料庫（PR #${targetNumber}，減少 100 好感）`);
+
+                if (currentTamperCount === 1) {
+                  // 【第一次竄改：記下前科並發出最後通牒，暫不上 Issues】
+                  await github.rest.issues.createComment({
+                    owner, repo, issue_number: targetNumber,
+                    body: `### 🚨 【防作弊系統首次警告】偵測到非法竄改行為！\n\n` +
+                          `抓到了，**@${sender}**！你竟然企圖透過 Pull Request 偷改 \`好感度資料庫.json\`？！\n` +
+                          `* **首次懲罰**：好感度直接減少 **\`100\` 點**（\`${oldScore}\` 分 ➔ **\`${db[sender].score}\` 分**），本次前科已永久寫入 JSON 資料庫（目前累計竄改次數：**\`1\` 次**）。\n` +
+                          `* **最後通牒**：此 PR 已被關閉並永久鎖定。**若敢再犯第二次，系統將直接在 Issues 發布全網公開處刑通緝令！**`
+                  });
+                } else {
+                  // 【第二次（含以上）竄改：在 PR 留言並正式發布公開處刑 Issues！】
+                  await github.rest.issues.createComment({
+                    owner, repo, issue_number: targetNumber,
+                    body: `### ☢️ 【慣犯處決通知】第 ${currentTamperCount} 次企圖竄改資料庫！\n\n` +
+                          `**@${sender}** 你竟然不知悔改，第 **${currentTamperCount}** 次試圖偷改 \`好感度資料庫.json\`！\n` +
+                          `* **累犯重罰**：好感度再減少 **\`100\` 點**（\`${oldScore}\` 分 ➔ **\`${db[sender].score}\` 分**）！\n` +
+                          `* **公開處刑**：系統已於 **Issues** 發布正式公開通緝公告並通知管理員 **@${owner}**，此 PR 永久封死！`
+                  });
+
+                  const alertIssue = await github.rest.issues.create({
+                    owner, repo,
+                    title: `🚨 【慣犯公開處刑通緝令】@${sender} 第 ${currentTamperCount} 次企圖竄改好感度資料庫！`,
+                    body: `### 🛡️ 【好感度資料庫防竄改・累犯公開處決公告】\n\n` +
+                          `報告最高指揮官 **@${owner}**，系統於 **${taipeiTime}** 再次攔截到慣犯的資料庫竄改行為：\n\n` +
+                          `* **違規慣犯**：@${sender}（累計企圖竄改次數：**\`${currentTamperCount}\` 次**）\n` +
+                          `* **本次犯案現場**：Pull Request #${targetNumber}\n` +
+                          `* **好感度變動**：\`${oldScore}\` 分 ➔ **\`${db[sender].score}\` 分**（**強制再扣 100 好感**）\n` +
+                          `* **當前人物標記**：${getRelationTitle(db[sender].score)}\n` +
+                          `* **系統處置**：因該帳號無視首次警告再次犯案，依規發布此公開通緝存檔並永久鎖定。`,
+                    labels: [cheatLabel]
+                  });
+
+                  await github.rest.issues.lock({
+                    owner, repo, issue_number: alertIssue.data.number, lock_reason: 'resolved'
+                  });
+                }
+
+                // 關閉並永久鎖定該作弊 PR
+                await github.rest.pulls.update({
+                  owner, repo, pull_number: targetNumber, state: 'closed'
+                });
+                await github.rest.issues.lock({
+                  owner, repo, issue_number: targetNumber, lock_reason: 'spam'
+                });
+
+                // 寫入好感度資料庫.json
+                await github.rest.repos.createOrUpdateFileContents({
+                  owner, repo, path: '好感度資料庫.json',
+                  message: `🚨 防作弊系統：記錄 @${sender} 第 ${currentTamperCount} 次竄改資料庫（目前：${db[sender].score} 分）`,
+                  content: Buffer.from(JSON.stringify(db, null, 2)).toString('base64'),
+                  ...(dbSha ? { sha: dbSha } : {})
+                });
+                return;
+              }
+            }
+
+            if (eventName === 'pull_request_target' && context.payload.action === 'synchronize') {
+              return;
+            }
+
+            let rawText = '';
+            if (eventName === 'issues') {
+              rawText = (context.payload.issue.title || '') + '\n' + (context.payload.issue.body || '');
+            } else if (eventName === 'pull_request_target') {
+              rawText = (context.payload.pull_request.title || '') + '\n' + (context.payload.pull_request.body || '');
+            } else if (eventName === 'issue_comment') {
+              rawText = context.payload.comment.body || '';
+            }
+            const cleanText = rawText.trim();
+
+            // ================= 1.5 優先處理：查詢好感度指令（/好感度 或 @帳號/好感度） =================
+            const queryMatch = cleanText.match(/@([a-zA-Z0-9-]+)\s*\/好感度/);
+            if (queryMatch || cleanText.includes('/好感度')) {
+              const targetUser = queryMatch ? queryMatch : sender;
+              const matchedKey = Object.keys(db).find(k => k.toLowerCase() === targetUser.toLowerCase());
+
+              if (!matchedKey) {
+                await github.rest.issues.createComment({
+                  owner, repo, issue_number: targetNumber,
+                  body: `🔍 **【好感度資料庫查詢結果】**\n\n` +
+                        `* **查詢對象**：@${targetUser}\n` +
+                        `* **目前好感度數字**：\`0\` 分\n` +
+                        `* **現在被標記為**：😐 路過的陌生人（尚未造訪過本儲存庫）\n` +
+                        `* **曾經被貼過標籤的紀錄**：無`
+                });
+              } else {
+                const record = db[matchedKey];
+                const personType = getRelationTitle(record.score);
+
+                let historyText = ' 尚無任何被貼標籤的紀錄';
+                if (record.labelHistory && record.labelHistory.length > 0) {
+                  historyText = record.labelHistory
+                    .map(h => `\n  * 📅 **${h.date}**｜被貼上 \`${h.label}\` ➔ 發生事件：${h.event}`)
+                    .join('');
+                } else if (record.labels && record.labels.length > 0) {
+                  historyText = `\n  * 歷史持有標籤：${record.labels.map(l => `\`${l}\``).join('、')}（舊版紀錄無詳細日期）`;
+                }
+
+                const profileCard = [
+                  `### 🔍 【好感度檔案完整調閱】@${matchedKey}`,
+                  ``,
+                  `* **目前好感度數字**：**\`${record.score}\` 分**（累積來訪 \`${record.visits}\` 次｜企圖竄改前科：\`${record.tamperCount || 0}\` 次）`,
+                  `* **現在被標記為**：**${personType}**`,
+                  `* **曾經被貼過標籤的歷史時間軸**：${historyText}`
+                ].join('\n');
+
+                await github.rest.issues.createComment({
+                  owner, repo, issue_number: targetNumber,
+                  body: profileCard
+                });
+              }
