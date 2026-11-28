@@ -1,0 +1,96 @@
+name: 🔐 機密變數通關密碼驗證系統
+
+on:
+  issues:
+    types: [opened, reopened]
+  pull_request_target:
+    types: [opened, reopened]
+  issue_comment:
+    types: [created]
+  push:
+
+jobs:
+  password-gate:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      issues: write
+      contents: write
+    steps:
+      - name: 執行機密密碼驗證
+        uses: actions/github-script@v7
+        env:
+          SECRET_PASSWORD: ${{ secrets.ACCESS_PASSWORD }}
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const sender = context.payload.sender.login;
+            const eventName = context.eventName;
+            const SECRET_PASSWORD = process.env.SECRET_PASSWORD;
+
+            // 1. 儲存庫擁有者本人免密碼直接放行，機器人留言亦自動略過
+            if (sender === owner || sender.endsWith('[bot]') || sender === 'github-actions') {
+              return;
+            }
+
+            // 安全防呆：若尚未在 Secrets 設定 ACCESS_PASSWORD 則中止執行
+            if (!SECRET_PASSWORD) {
+              console.log('尚未設定 ACCESS_PASSWORD 機密變數');
+              return;
+            }
+
+            // 2. 處理：開啟 Issue 或 發起 PR
+            if (eventName === 'issues' || eventName === 'pull_request_target') {
+              const item = eventName === 'issues' ? context.payload.issue : context.payload.pull_request;
+              const content = (item.title || '') + '\n' + (item.body || '');
+              const targetNumber = context.issue.number;
+
+              if (content.includes(SECRET_PASSWORD)) {
+                await github.rest.issues.createComment({
+                  owner, repo, issue_number: targetNumber,
+                  body: '密碼正確，歡迎進入！'
+                });
+              } else {
+                await github.rest.issues.createComment({
+                  owner, repo, issue_number: targetNumber,
+                  body: '❌ 密碼錯誤或未輸入通關密碼，系統已自動關閉此請求。'
+                });
+                await github.rest.issues.update({
+                  owner, repo, issue_number: targetNumber, state: 'closed'
+                });
+              }
+            }
+
+            // 3. 處理：在 Issue 或 PR 底下留言
+            if (eventName === 'issue_comment') {
+              const commentBody = context.payload.comment.body || '';
+              const targetNumber = context.issue.number;
+
+              if (commentBody.includes(SECRET_PASSWORD)) {
+                await github.rest.issues.createComment({
+                  owner, repo, issue_number: targetNumber,
+                  body: '密碼正確，歡迎進入！'
+                });
+              } else {
+                await github.rest.issues.createComment({
+                  owner, repo, issue_number: targetNumber,
+                  body: '❌ 密碼錯誤或未輸入通關密碼！'
+                });
+              }
+            }
+
+            // 4. 處理：推送程式碼或建立新分支（絕不刪除分支，僅在 Commit 底下留言）
+            if (eventName === 'push') {
+              const commits = context.payload.commits || [];
+              if (commits.length === 0) return;
+
+              const latestCommit = commits[commits.length - 1];
+              const hasPassword = commits.some(c => (c.message || '').includes(SECRET_PASSWORD));
+
+              await github.rest.repos.createCommitComment({
+                owner, repo,
+                commit_sha: latestCommit.id,
+                body: hasPassword ? '密碼正確，歡迎進入！' : '❌ 密碼錯誤或未輸入通關密碼！（分支已保留，未做刪除）'
+              });
+            }
